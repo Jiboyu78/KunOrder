@@ -1,0 +1,13 @@
+.env
+node_modules/
+dist/
+coverage/
+.DS_Store
+*.log
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+out/
+build/
+.next/
