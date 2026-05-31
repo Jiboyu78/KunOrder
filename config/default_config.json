@@ -1,0 +1,25 @@
+{
+  "manual": {
+    "date_format": "%Y-%m-%d",
+    "keep_original": false,
+    "exclude_extensions": [".tmp", ".log", ".ini", ".dll", ".exe"]
+  },
+  "auto": {
+    "watch_folders": [],
+    "format_rules": {
+      "图片文件": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp"],
+      "文档文件": [".doc", ".docx", ".pdf", ".txt", ".xls", ".xlsx", ".ppt", ".pptx", ".csv"],
+      "视频文件": [".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm"],
+      "音频文件": [".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma"],
+      "压缩文件": [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2"],
+      "可执行文件": [".exe", ".msi", ".bat", ".cmd"],
+      "其他文件": []
+    },
+    "monitor_interval": 0
+  },
+  "general": {
+    "start_minimized": false,
+    "log_level": "INFO",
+    "auto_start": false
+  }
+}
