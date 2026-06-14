@@ -1,6 +1,7 @@
 import os
 import shutil
 import threading
+import time
 from PyQt6.QtCore import QObject, pyqtSignal
 from utils.logger import get_logger
 
@@ -10,7 +11,6 @@ try:
     CPP_AVAILABLE = True
 except ImportError:
     CPP_AVAILABLE = False
-    import time
     from watchdog.observers import Observer
     from watchdog.events import FileSystemEventHandler
 

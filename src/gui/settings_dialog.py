@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
                              QListWidgetItem)
 from PyQt6.QtCore import Qt
 
-from gui.about_dialog import AboutDialog
+from gui.about_dialog import AboutWidget
 
 class SettingsDialog(QDialog):
     def __init__(self, config_manager, parent=None):
@@ -39,7 +39,7 @@ class SettingsDialog(QDialog):
         self.tab_widget.addTab(self.general_tab, "通用")
         
         # 关于
-        self.about_tab = AboutDialog()
+        self.about_tab = AboutWidget()
         self.tab_widget.addTab(self.about_tab, "关于")
         
         layout.addWidget(self.tab_widget)
