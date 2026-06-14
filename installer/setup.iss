@@ -1,24 +1,37 @@
+; KunOrder 安装脚本 - Inno Setup
+; 用于创建 Windows 安装包
+
 [Setup]
-AppName=文件整理工具
+AppName=KunOrder
 AppVersion=1.0
-AppPublisher=你的姓名
-DefaultDirName={pf}\文件整理工具
-DefaultGroupName=文件整理工具
-UninstallDisplayIcon={app}\FileOrganizer.exe
-Compression=lzma2
+AppPublisher=KunOrder Team
+AppPublisherURL=https://github.com/Jiboyu78/KunOrder
+AppSupportURL=https://github.com/Jiboyu78/KunOrder
+DefaultDirName={pf}\KunOrder
+DefaultGroupName=KunOrder
+UninstallDisplayIcon={app}\KunOrder.exe
+Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir=..\dist
-OutputBaseFilename=FileOrganizerSetup
-LicenseFile=..\LICENSE.txt
+OutputBaseFilename=KunOrderSetup
+; 输出安装包文件名
+SetupIconFile=..\resources\icon.ico
+; 安装包图标（如有）
+PrivilegesRequired=admin
+; 需要管理员权限（用于注册右键菜单）
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Files]
-Source: "..\dist\FileOrganizer.exe"; DestDir: "{app}"
-Source: "..\config\default_config.json"; DestDir: "{app}\config"
-Source: "..\src\gui\resources\icon.ico"; DestDir: "{app}\resources"
+Source: "..\dist\KunOrder.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\config\default_config.json"; DestDir: "{app}\config"; Flags: onlyifdoesntexist
+Source: "..\resources\icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\文件整理工具"; Filename: "{app}\FileOrganizer.exe"
-Name: "{commondesktop}\文件整理工具"; Filename: "{app}\FileOrganizer.exe"; Tasks: desktopicon
+Name: "{group}\KunOrder"; Filename: "{app}\KunOrder.exe"
+Name: "{group}\卸载 KunOrder"; Filename: "{uninstallexe}"
+Name: "{commondesktop}\KunOrder"; Filename: "{app}\KunOrder.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: desktopicon; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"
@@ -27,13 +40,18 @@ Name: contextmenu; Description: "添加到文件夹右键菜单"; GroupDescripti
 Name: autostart; Description: "开机自动启动"; GroupDescription: "附加任务:"
 
 [Registry]
-Root: HKCR; Subkey: "Directory\shell\FileOrganizer"; ValueType: string; ValueName: ""; ValueData: "用文件整理工具整理"; Tasks: contextmenu
-Root: HKCR; Subkey: "Directory\shell\FileOrganizer"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\FileOrganizer.exe,0"; Tasks: contextmenu
-Root: HKCR; Subkey: "Directory\shell\FileOrganizer\command"; ValueType: string; ValueName: ""; ValueData: """{app}\FileOrganizer.exe"" --manual ""%1"""
+; 右键菜单
+Root: HKCR; Subkey: "Directory\shell\KunOrder"; ValueType: string; ValueName: ""; ValueData: "用 KunOrder 整理"; Tasks: contextmenu
+Root: HKCR; Subkey: "Directory\shell\KunOrder"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\KunOrder.exe,0"; Tasks: contextmenu
+Root: HKCR; Subkey: "Directory\shell\KunOrder\command"; ValueType: string; ValueName: ""; ValueData: """{app}\KunOrder.exe"" --manual ""%1"""; Tasks: contextmenu
 
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FileOrganizer"; ValueData: """{app}\FileOrganizer.exe"" --minimized"; Tasks: autostart
+; 开机自启
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "KunOrder"; ValueData: """{app}\KunOrder.exe"" --minimized"; Tasks: autostart
+
+[Run]
+Filename: "{app}\KunOrder.exe"; Description: "启动 KunOrder"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: dir; Name: "{app}"
-Type: reg; Name: "HKCR\Directory\shell\FileOrganizer"
-Type: reg; Name: "HKCU\Software\Microsoft\Windows\CurrentVersion\Run\FileOrganizer"
+Type: reg; Name: "HKCR\Directory\shell\KunOrder"
+Type: reg; Name: "HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KunOrder"

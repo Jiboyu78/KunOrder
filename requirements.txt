@@ -1,3 +1,6 @@
-PyQt6>=6.4.0
-pybind11>=2.10.0
-watchdog>=3.0.0
+# KunOrder 依赖
+# 运行时依赖: 无（全部使用 Python 标准库）
+# 以下仅为开发/构建依赖
+
+# 打包工具
+pyinstaller>=6.0.0

@@ -1,15 +1,20 @@
+"""
+手动递归整理模块 - 按日期模式整理文件
+"""
+
 import os
 import shutil
 import datetime
 from utils.logger import get_logger
 
+
 class ManualOrganizer:
     def __init__(self, config_manager):
         self.config_manager = config_manager
         self.logger = get_logger(__name__)
-        self.date_format = self.config_manager.get("manual.date_format")
-        self.keep_original = self.config_manager.get("manual.keep_original")
-        self.exclude_extensions = self.config_manager.get("manual.exclude_extensions")
+        self.date_format = self.config_manager.get("manual.date_format", "%Y-%m-%d")
+        self.keep_original = self.config_manager.get("manual.keep_original", False)
+        self.exclude_extensions = self.config_manager.get("manual.exclude_extensions", [])
 
     def organize(self, root_folder, log_callback=None):
         """
@@ -32,16 +37,16 @@ class ManualOrganizer:
         for dirpath, dirnames, filenames in os.walk(root_folder):
             for filename in filenames:
                 file_path = os.path.join(dirpath, filename)
-                
+
                 # 排除指定扩展名的文件
                 ext = os.path.splitext(filename)[1].lower()
                 if ext in self.exclude_extensions:
                     continue
-                
+
                 # 获取文件创建时间
                 creation_time = os.path.getctime(file_path)
                 creation_date = datetime.datetime.fromtimestamp(creation_time).date()
-                
+
                 all_files.append((file_path, creation_date))
 
         if log_callback:
@@ -60,21 +65,26 @@ class ManualOrganizer:
             # 如果文件已经在根目录，跳过
             if os.path.dirname(file_path) == root_folder:
                 continue
-            
+
             filename = os.path.basename(file_path)
             target_path = os.path.join(root_folder, filename)
-            
+
             # 处理重名文件
             counter = 1
             while os.path.exists(target_path):
                 name, ext = os.path.splitext(filename)
                 target_path = os.path.join(root_folder, f"{name}({counter}){ext}")
                 counter += 1
-            
-            if self.keep_original:
-                shutil.copy2(file_path, target_path)
-            else:
-                shutil.move(file_path, target_path)
+
+            try:
+                if self.keep_original:
+                    shutil.copy2(file_path, target_path)
+                else:
+                    shutil.move(file_path, target_path)
+            except Exception as e:
+                self.logger.error(f"移动文件失败: {file_path} -> {target_path}, 错误: {str(e)}")
+                if log_callback:
+                    log_callback(f"警告: 移动文件失败 {filename}")
 
         # 步骤3: 删除所有空文件夹
         if log_callback:
@@ -85,7 +95,7 @@ class ManualOrganizer:
             # 跳过根目录
             if dirpath == root_folder:
                 continue
-            
+
             try:
                 if not os.listdir(dirpath):
                     os.rmdir(dirpath)
@@ -107,11 +117,11 @@ class ManualOrganizer:
                 ext = os.path.splitext(filename)[1].lower()
                 if ext in self.exclude_extensions:
                     continue
-                
+
                 # 获取文件创建时间
                 creation_time = os.path.getctime(file_path)
                 creation_date = datetime.datetime.fromtimestamp(creation_time).date()
-                
+
                 root_files.append((file_path, creation_date))
 
         # 按日期分组
@@ -126,19 +136,24 @@ class ManualOrganizer:
         for date_str, files in date_groups.items():
             date_folder = os.path.join(root_folder, date_str)
             os.makedirs(date_folder, exist_ok=True)
-            
+
             for file_path in files:
                 filename = os.path.basename(file_path)
                 target_path = os.path.join(date_folder, filename)
-                
+
                 # 处理重名文件
                 counter = 1
                 while os.path.exists(target_path):
                     name, ext = os.path.splitext(filename)
                     target_path = os.path.join(date_folder, f"{name}({counter}){ext}")
                     counter += 1
-                
-                shutil.move(file_path, target_path)
+
+                try:
+                    shutil.move(file_path, target_path)
+                except Exception as e:
+                    self.logger.error(f"移动文件到日期文件夹失败: {file_path}, 错误: {str(e)}")
+                    if log_callback:
+                        log_callback(f"警告: 移动文件 {filename} 到日期文件夹失败")
 
         if log_callback:
             log_callback(f"整理完成! 共创建了 {len(date_groups)} 个日期文件夹")

@@ -2,7 +2,7 @@
   "manual": {
     "date_format": "%Y-%m-%d",
     "keep_original": false,
-    "exclude_extensions": [".tmp", ".log", ".ini", ".dll", ".exe"]
+    "exclude_extensions": [".tmp", ".log", ".ini", ".dll"]
   },
   "auto": {
     "watch_folders": [],
@@ -12,7 +12,6 @@
       "视频文件": [".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm"],
       "音频文件": [".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma"],
       "压缩文件": [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2"],
-      "可执行文件": [".exe", ".msi", ".bat", ".cmd"],
       "其他文件": []
     },
     "monitor_interval": 0
