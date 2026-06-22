@@ -4,8 +4,14 @@
 """
 
 import os
+import sys
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+
+# 确保 src 目录在路径中（PyInstaller 打包后需要）
+_base = os.path.dirname(os.path.abspath(__file__))
+if _base not in sys.path:
+    sys.path.insert(0, _base)
 
 from gui.about_dialog import APP_NAME, APP_VERSION, APP_DEVELOPER
 

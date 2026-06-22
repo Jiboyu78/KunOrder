@@ -35,12 +35,17 @@ def build(debug=False):
     project_root = os.path.dirname(os.path.abspath(__file__))
     os.chdir(project_root)
 
+    # src 目录路径
+    src_dir = os.path.join(project_root, "src")
+
     # PyInstaller 命令
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--name=KunOrder",
         "--onefile",
         "--noconfirm",
+        # 添加 src 目录到路径
+        f"--paths={src_dir}",
     ]
 
     if not debug:
@@ -53,7 +58,7 @@ def build(debug=False):
     if os.path.exists(icon_path):
         cmd.append(f"--icon={icon_path}")
 
-    # 添加数据文件
+    # 添加数据文件 - 配置文件
     config_dir = os.path.join("config", "default_config.json")
     if os.path.exists(config_dir):
         cmd.append(f"--add-data={config_dir};config")
@@ -64,11 +69,23 @@ def build(debug=False):
 
     # 隐式导入（确保 PyInstaller 能找到这些模块）
     hidden_imports = [
+        # tkinter 相关
         "tkinter",
         "tkinter.ttk",
         "tkinter.filedialog",
         "tkinter.messagebox",
         "tkinter.scrolledtext",
+        # 项目模块
+        "gui.main_window",
+        "gui.settings_dialog",
+        "gui.about_dialog",
+        "core.manual_organizer",
+        "core.auto_organizer",
+        "core.config_manager",
+        "utils.helpers",
+        "utils.logger",
+        "utils.tray_icon",
+        "utils.win32_monitor",
     ]
     for imp in hidden_imports:
         cmd.append(f"--hidden-import={imp}")

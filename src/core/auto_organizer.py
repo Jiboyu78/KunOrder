@@ -111,6 +111,11 @@ class AutoOrganizer:
         self._log(f"检测到新文件，开始整理: {folder_path}")
 
         # 导入 ManualOrganizer 复用整理逻辑
+        import sys
+        import os
+        _base = os.path.dirname(os.path.abspath(__file__))
+        if _base not in sys.path:
+            sys.path.insert(0, _base)
         from core.manual_organizer import ManualOrganizer
 
         organizer = ManualOrganizer(self.config_manager)

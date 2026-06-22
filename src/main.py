@@ -7,8 +7,10 @@ import sys
 import os
 import argparse
 
-# 添加 src 目录到 Python 路径
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 添加 src 目录到 Python 路径，确保 PyInstaller 打包后也能正确导入
+_base = os.path.dirname(os.path.abspath(__file__))
+if _base not in sys.path:
+    sys.path.insert(0, _base)
 
 from gui.main_window import MainWindow
 from core.config_manager import ConfigManager
