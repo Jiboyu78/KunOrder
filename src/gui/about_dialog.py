@@ -8,7 +8,7 @@ from tkinter import ttk
 
 APP_NAME = "KunOrder"
 APP_VERSION = "1.0"
-APP_DEVELOPER = "KunOrder Team"
+APP_DEVELOPER = "LNSSY 2801 Zheng Boyu"
 
 
 
@@ -64,8 +64,8 @@ class AboutDialog(tk.Toplevel):
         desc_label = ttk.Label(
             main_frame,
             text="一款轻量高效的 Windows 文件整理工具\n"
-                 "支持手动按上次修改日期递归整理\n"
-                 "和自动监控按日期整理",
+                 "支持按日期手动或自动整理文件\n"
+                 "本软件使用AI辅助开发",
             font=("Microsoft YaHei UI", 9),
             justify=tk.CENTER,
         )
