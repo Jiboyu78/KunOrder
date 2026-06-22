@@ -51,6 +51,14 @@ class MainWindow(tk.Tk):
         # 启动日志刷新定时器
         self._flush_log_queue()
 
+        # 如果配置中启用了自动监控且有监控文件夹，则自动启动
+        if self.config_manager.get("auto.enabled", True):
+            watch_folders = self.config_manager.get("auto.watch_folders", [])
+            if watch_folders:
+                self.auto_organizer.start()
+                self.auto_btn.config(text="⏹ 关闭自动监控整理")
+                self.status_var.set("自动监控已开启")
+
     def _init_tray(self):
         """初始化系统托盘"""
         try:
@@ -206,6 +214,8 @@ class MainWindow(tk.Tk):
             self.auto_organizer.stop()
             self.auto_btn.config(text="👁 开启自动监控整理")
             self.status_var.set("自动监控已关闭")
+            self.config_manager.set("auto.enabled", False)
+            self.config_manager.save()
         else:
             # 开启
             watch_folders = self.config_manager.get("auto.watch_folders", [])
@@ -213,9 +223,15 @@ class MainWindow(tk.Tk):
                 messagebox.showwarning("警告", "请先在设置中添加要监控的文件夹!")
                 return
 
+            # 读取防抖间隔
+            debounce = self.config_manager.get("auto.debounce_interval", 2.0)
+            self.auto_organizer._debounce_interval = debounce
+
             self.auto_organizer.start()
             self.auto_btn.config(text="⏹ 关闭自动监控整理")
             self.status_var.set("自动监控已开启")
+            self.config_manager.set("auto.enabled", True)
+            self.config_manager.save()
 
     # ---- 系统托盘 ----
 
@@ -245,6 +261,9 @@ class MainWindow(tk.Tk):
         if dialog.result:
             # 设置已更改，如果自动监控正在运行则重启
             if self.auto_organizer.is_running():
+                # 读取新的防抖间隔
+                debounce = self.config_manager.get("auto.debounce_interval", 2.0)
+                self.auto_organizer._debounce_interval = debounce
                 self.auto_organizer.restart()
                 self._append_log("自动监控已重启以应用新设置")
 

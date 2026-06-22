@@ -75,16 +75,9 @@ class ConfigManager:
                 "exclude_extensions": [".tmp", ".log", ".ini", ".dll"]
             },
             "auto": {
+                "enabled": True,
                 "watch_folders": [],
-                "format_rules": {
-                    "图片文件": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp"],
-                    "文档文件": [".doc", ".docx", ".pdf", ".txt", ".xls", ".xlsx", ".ppt", ".pptx", ".csv"],
-                    "视频文件": [".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm"],
-                    "音频文件": [".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma"],
-                    "压缩文件": [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2"],
-                    "其他文件": []
-                },
-                "monitor_interval": 0
+                "debounce_interval": 2.0
             },
             "general": {
                 "start_minimized": False,

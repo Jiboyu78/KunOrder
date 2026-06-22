@@ -1,5 +1,5 @@
 """
-手动递归整理模块 - 按日期模式整理文件
+手动递归整理模块 - 按上次修改日期模式整理
 """
 
 import os
@@ -18,12 +18,12 @@ class ManualOrganizer:
 
     def organize(self, root_folder, log_callback=None):
         """
-        按日期递归整理文件夹
+        按上次修改日期递归整理文件夹
         步骤：
-        1. 递归遍历所有文件，收集文件路径和创建日期
+        1. 递归遍历所有文件，收集文件路径和上次修改日期
         2. 将所有文件移动到受控父文件夹根目录
         3. 删除所有空的子文件夹
-        4. 按创建日期创建"年-月-日"格式的文件夹
+        4. 按上次修改日期创建"年-月-日"格式的文件夹
         5. 将文件移动到对应的日期文件夹
         """
         if not os.path.isdir(root_folder):
@@ -43,11 +43,11 @@ class ManualOrganizer:
                 if ext in self.exclude_extensions:
                     continue
 
-                # 获取文件创建时间
-                creation_time = os.path.getctime(file_path)
-                creation_date = datetime.datetime.fromtimestamp(creation_time).date()
+                # 获取文件上次修改时间
+                mod_time = os.path.getmtime(file_path)
+                mod_date = datetime.datetime.fromtimestamp(mod_time).date()
 
-                all_files.append((file_path, creation_date))
+                all_files.append((file_path, mod_date))
 
         if log_callback:
             log_callback(f"共找到 {len(all_files)} 个文件需要整理")
@@ -118,16 +118,16 @@ class ManualOrganizer:
                 if ext in self.exclude_extensions:
                     continue
 
-                # 获取文件创建时间
-                creation_time = os.path.getctime(file_path)
-                creation_date = datetime.datetime.fromtimestamp(creation_time).date()
+                # 获取文件上次修改时间
+                mod_time = os.path.getmtime(file_path)
+                mod_date = datetime.datetime.fromtimestamp(mod_time).date()
 
-                root_files.append((file_path, creation_date))
+                root_files.append((file_path, mod_date))
 
         # 按日期分组
         date_groups = {}
-        for file_path, creation_date in root_files:
-            date_str = creation_date.strftime(self.date_format)
+        for file_path, mod_date in root_files:
+            date_str = mod_date.strftime(self.date_format)
             if date_str not in date_groups:
                 date_groups[date_str] = []
             date_groups[date_str].append(file_path)

@@ -1,31 +1,26 @@
 """
-自动监控整理模块 - 按文件格式整理
+自动监控整理模块 - 按日期模式整理
 使用 ctypes Win32 目录监控，零外部依赖
 """
 
 import os
-import shutil
 import time
+import threading
 from utils.logger import get_logger
 from utils.win32_monitor import DirectoryMonitor
 
 
 class AutoOrganizer:
-    """自动监控整理器，监控指定文件夹并按格式整理新文件"""
+    """自动监控整理器，监控指定文件夹，新文件到达时按日期整理"""
 
     def __init__(self, config_manager):
         self.config_manager = config_manager
         self.logger = get_logger(__name__)
         self.running = False
         self.monitor = None
-        self.format_rules = self.config_manager.get("auto.format_rules", {})
         self._log_callback = None
-
-        # 构建扩展名到分类的映射
-        self.extension_map = {}
-        for category, extensions in self.format_rules.items():
-            for ext in extensions:
-                self.extension_map[ext.lower()] = category
+        self._debounce_timers = {}  # 防抖定时器：folder_path -> timer
+        self._debounce_interval = 2.0  # 防抖间隔（秒）
 
     def set_log_callback(self, callback):
         """设置日志回调函数"""
@@ -47,13 +42,6 @@ class AutoOrganizer:
             self._log("没有设置监控文件夹")
             return
 
-        # 刷新配置
-        self.format_rules = self.config_manager.get("auto.format_rules", {})
-        self.extension_map = {}
-        for category, extensions in self.format_rules.items():
-            for ext in extensions:
-                self.extension_map[ext.lower()] = category
-
         self.monitor = DirectoryMonitor()
         for folder in watch_folders:
             if os.path.isdir(folder):
@@ -64,7 +52,7 @@ class AutoOrganizer:
 
         self.monitor.start(self._on_file_created)
         self.running = True
-        self._log("自动监控已开启 (Win32 ReadDirectoryChangesW)")
+        self._log("自动监控已开启（日期模式）")
 
     def stop(self):
         """停止自动监控"""
@@ -75,6 +63,11 @@ class AutoOrganizer:
         if self.monitor:
             self.monitor.stop()
             self.monitor = None
+
+        # 取消所有防抖定时器
+        for timer in self._debounce_timers.values():
+            timer.cancel()
+        self._debounce_timers.clear()
 
         self._log("自动监控已停止")
 
@@ -94,57 +87,35 @@ class AutoOrganizer:
         if not os.path.isfile(file_path):
             return
 
-        # 等待文件写入完成
-        self._wait_for_file_ready(file_path)
+        # 获取文件所在文件夹
+        folder_path = os.path.dirname(file_path)
 
-        # 整理文件
-        self._organize_file(file_path)
+        # 防抖：如果在防抖间隔内已有待处理的整理请求，则取消上一个
+        if folder_path in self._debounce_timers:
+            self._debounce_timers[folder_path].cancel()
 
-    def _wait_for_file_ready(self, file_path, timeout=10):
-        """等待文件写入完成"""
-        start_time = time.time()
-        while time.time() - start_time < timeout:
-            try:
-                # 尝试以独占方式打开文件
-                with open(file_path, 'rb'):
-                    return
-            except (PermissionError, OSError):
-                time.sleep(0.1)
+        # 等待防抖间隔后再执行整理
+        timer = threading.Timer(self._debounce_interval, self._trigger_organize, args=(folder_path,))
+        timer.daemon = True
+        self._debounce_timers[folder_path] = timer
+        timer.start()
 
-        self.logger.warning(f"等待文件 {file_path} 超时")
+    def _trigger_organize(self, folder_path):
+        """触发对指定文件夹的日期整理"""
+        if not self.running:
+            return
 
-    def _organize_file(self, file_path):
-        """按文件格式整理单个文件"""
+        # 从防抖定时器中移除
+        self._debounce_timers.pop(folder_path, None)
+
+        self._log(f"检测到新文件，开始整理: {folder_path}")
+
+        # 导入 ManualOrganizer 复用整理逻辑
+        from core.manual_organizer import ManualOrganizer
+
+        organizer = ManualOrganizer(self.config_manager)
         try:
-            filename = os.path.basename(file_path)
-            ext = os.path.splitext(filename)[1].lower()
-
-            # 获取文件分类
-            category = self.extension_map.get(ext, "其他文件")
-
-            # 创建分类文件夹
-            folder_path = os.path.dirname(file_path)
-            category_folder = os.path.join(folder_path, category)
-
-            # 避免将文件夹移入自身
-            if os.path.abspath(file_path).startswith(os.path.abspath(category_folder) + os.sep):
-                return
-            if not os.path.exists(category_folder):
-                os.makedirs(category_folder, exist_ok=True)
-
-            # 移动文件
-            target_path = os.path.join(category_folder, filename)
-
-            # 处理重名文件
-            counter = 1
-            while os.path.exists(target_path):
-                name, ext_part = os.path.splitext(filename)
-                target_path = os.path.join(category_folder, f"{name}({counter}){ext_part}")
-                counter += 1
-
-            shutil.move(file_path, target_path)
-            self._log(f"已整理: {filename} -> {category}")
-
+            organizer.organize(folder_path, self._log_callback)
         except Exception as e:
-            self.logger.error(f"整理文件失败: {file_path}, 错误: {str(e)}")
-            self._log(f"错误: 整理文件 {os.path.basename(file_path)} 失败")
+            self.logger.error(f"自动整理失败: {folder_path}, 错误: {str(e)}")
+            self._log(f"错误: 自动整理失败 - {str(e)}")

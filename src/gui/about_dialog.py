@@ -11,6 +11,7 @@ APP_VERSION = "1.0"
 APP_DEVELOPER = "KunOrder Team"
 
 
+
 class AboutDialog(tk.Toplevel):
     """关于对话框"""
 
@@ -63,8 +64,8 @@ class AboutDialog(tk.Toplevel):
         desc_label = ttk.Label(
             main_frame,
             text="一款轻量高效的 Windows 文件整理工具\n"
-                 "支持手动按日期递归整理\n"
-                 "和自动按格式监控整理",
+                 "支持手动按上次修改日期递归整理\n"
+                 "和自动监控按日期整理",
             font=("Microsoft YaHei UI", 9),
             justify=tk.CENTER,
         )

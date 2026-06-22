@@ -22,7 +22,7 @@ class SettingsDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
-        self.geometry("520x420")
+        self.geometry("520x480")
         self._center_window(parent)
 
         self._init_ui()
@@ -36,7 +36,7 @@ class SettingsDialog(tk.Toplevel):
         parent_w = parent.winfo_width()
         parent_h = parent.winfo_height()
         x = parent_x + (parent_w - 520) // 2
-        y = parent_y + (parent_h - 420) // 2
+        y = parent_y + (parent_h - 480) // 2
         self.geometry(f"+{x}+{y}")
 
     def _init_ui(self):
@@ -102,6 +102,14 @@ class SettingsDialog(tk.Toplevel):
     # ---- 自动整理设置 ----
 
     def _init_auto_tab(self):
+        # 启用自动监控
+        self.auto_enabled_var = tk.BooleanVar()
+        ttk.Checkbutton(
+            self.auto_frame,
+            text="启用自动监控整理",
+            variable=self.auto_enabled_var,
+        ).pack(anchor=tk.W, pady=(0, 10))
+
         # 监控文件夹列表
         folder_label = ttk.Label(self.auto_frame, text="监控文件夹:", font=("Microsoft YaHei UI", 9, "bold"))
         folder_label.pack(anchor=tk.W, pady=(0, 5))
@@ -129,6 +137,14 @@ class SettingsDialog(tk.Toplevel):
 
         ttk.Button(btn_frame, text="添加文件夹", command=self._add_watch_folder).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(btn_frame, text="删除选中", command=self._remove_watch_folder).pack(side=tk.LEFT)
+
+        # 防抖间隔
+        debounce_frame = ttk.Frame(self.auto_frame)
+        debounce_frame.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(debounce_frame, text="防抖间隔（秒）:").pack(side=tk.LEFT)
+        self.debounce_interval_var = tk.StringVar(value="2.0")
+        ttk.Entry(debounce_frame, textvariable=self.debounce_interval_var, width=10).pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Label(debounce_frame, text="检测到新文件后等待的时间，避免频繁触发", foreground="gray").pack(side=tk.LEFT)
 
     # ---- 通用设置 ----
 
@@ -162,8 +178,8 @@ class SettingsDialog(tk.Toplevel):
         ttk.Label(
             center_frame,
             text="一款轻量高效的 Windows 文件整理工具\n"
-                 "支持手动按日期递归整理\n"
-                 "和自动按格式监控整理",
+                 "支持手动按上次修改日期递归整理\n"
+                 "和自动监控按日期整理",
             font=("Microsoft YaHei UI", 9),
             justify=tk.CENTER,
         ).pack(pady=10)
@@ -179,10 +195,13 @@ class SettingsDialog(tk.Toplevel):
         self.exclude_extensions_var.set(", ".join(exclude_extensions))
 
         # 自动整理
+        self.auto_enabled_var.set(self.config_manager.get("auto.enabled", True))
         watch_folders = self.config_manager.get("auto.watch_folders", [])
         self.folder_listbox.delete(0, tk.END)
         for folder in watch_folders:
             self.folder_listbox.insert(tk.END, folder)
+        debounce = self.config_manager.get("auto.debounce_interval", 2.0)
+        self.debounce_interval_var.set(str(debounce))
 
         # 通用
         self.start_minimized_var.set(self.config_manager.get("general.start_minimized", False))
@@ -199,8 +218,17 @@ class SettingsDialog(tk.Toplevel):
         self.config_manager.set("manual.exclude_extensions", exclude_extensions)
 
         # 自动整理
+        self.config_manager.set("auto.enabled", self.auto_enabled_var.get())
         watch_folders = list(self.folder_listbox.get(0, tk.END))
         self.config_manager.set("auto.watch_folders", watch_folders)
+
+        try:
+            debounce = float(self.debounce_interval_var.get())
+            if debounce < 0.1:
+                debounce = 0.1
+            self.config_manager.set("auto.debounce_interval", debounce)
+        except ValueError:
+            self.config_manager.set("auto.debounce_interval", 2.0)
 
         # 通用
         self.config_manager.set("general.start_minimized", self.start_minimized_var.get())
