@@ -1,293 +1,311 @@
-"""
-主窗口 - tkinter 实现
-集成系统托盘、手动整理、自动监控整理功能
-"""
+"""Application controller. Only this thread may touch Tk or dispatch native commands."""
 
+import logging
 import os
-import sys
+import queue
 import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from tkinter import filedialog, messagebox
 
-# 确保 src 目录在路径中（PyInstaller 打包后需要）
-_base = os.path.dirname(os.path.abspath(__file__))
-if _base not in sys.path:
-    sys.path.insert(0, _base)
+from src import WINDOW_TITLE
+from src.core.auto_organizer import AutoOrganizer
+from src.core.manual_organizer import ManualOrganizer
+from src.gui.dashboard import Dashboard
+from src.gui.settings import AboutPage, MonitorPage, PreferencesPage
+from src.gui.theme import BG, MUTED, NAV, TEAL, WHITE, Theme
+from src.gui.window_state import WindowState
+from src.utils import startup
+from src.utils.helpers import resource
 
-from core.manual_organizer import ManualOrganizer
-from core.auto_organizer import AutoOrganizer
-from gui.settings_dialog import SettingsDialog
-from gui.about_dialog import AboutDialog
-from utils.logger import get_logger
-from utils.helpers import get_resource_path
+log = logging.getLogger(__name__)
+PAGES = {"folder": "文件整理", "pulse": "自动监控", "settings": "偏好设置", "info": "关于"}
 
 
 class MainWindow(tk.Tk):
-    """主窗口"""
-
-    def __init__(self, config_manager):
+    def __init__(self, config):
         super().__init__()
-        self.config_manager = config_manager
-        self.logger = get_logger(__name__)
-
-        # 自动整理器
-        self.auto_organizer = AutoOrganizer(config_manager)
-        self.auto_organizer.set_log_callback(self._append_log)
-
-        # 系统托盘（延迟初始化，因为需要 Win32 API）
-        self._tray_icon = None
-        self._init_tray()
-
-        # 手动整理线程引用
-        self._organize_thread = None
-
-        # 窗口属性
-        self.title("KunOrder - 文件整理工具 v1.0")
-        self.geometry("640x440")
-        self.minsize(500, 350)
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-
-        # 构建 UI
-        self._init_ui()
-
-        # 日志队列（用于线程安全的日志更新）
-        self._log_queue = []
-        self._log_lock = threading.Lock()
-
-        # 启动日志刷新定时器
-        self._flush_log_queue()
-
-        # 如果配置中启用了自动监控且有监控文件夹，则自动启动
-        if self.config_manager.get("auto.enabled", True):
-            watch_folders = self.config_manager.get("auto.watch_folders", [])
-            if watch_folders:
-                self.auto_organizer.start()
-                self.auto_btn.config(text="⏹ 关闭自动监控整理")
-                self.status_var.set("自动监控已开启")
-
-    def _init_tray(self):
-        """初始化系统托盘"""
-        try:
-            from utils.tray_icon import TrayIcon
-            icon_path = get_resource_path(os.path.join("resources", "icon.ico"))
-            self._tray_icon = TrayIcon()
-            self._tray_icon.on_show = self._tray_show_window
-            self._tray_icon.on_quit = self._quit_application
-            self._tray_icon.show("KunOrder 文件整理工具", icon_path if os.path.exists(icon_path) else None)
-        except Exception as e:
-            self.logger.warning(f"系统托盘初始化失败: {str(e)}")
-            self._tray_icon = None
-
-    def _init_ui(self):
-        """构建界面"""
-        # 顶部按钮区域
-        btn_frame = ttk.Frame(self, padding=(10, 8))
-        btn_frame.pack(fill=tk.X)
-
-        self.manual_btn = ttk.Button(
-            btn_frame, text="📁 手动递归整理（日期模式）", command=self._on_manual_organize
-        )
-        self.manual_btn.pack(side=tk.LEFT, padx=(0, 5))
-
-        self.auto_btn = ttk.Button(
-            btn_frame, text="👁 开启自动监控整理", command=self._on_auto_toggle
-        )
-        self.auto_btn.pack(side=tk.LEFT, padx=(0, 5))
-
-        self.minimize_btn = ttk.Button(
-            btn_frame, text="🔽 最小化到状态栏", command=self._minimize_to_tray
-        )
-        self.minimize_btn.pack(side=tk.LEFT, padx=(0, 5))
-
-        self.settings_btn = ttk.Button(
-            btn_frame, text="⚙ 设置", command=self._open_settings
-        )
-        self.settings_btn.pack(side=tk.LEFT)
-
-        # 分隔线
-        ttk.Separator(self, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=10)
-
-        # 日志区域
-        log_frame = ttk.Frame(self, padding=10)
-        log_frame.pack(fill=tk.BOTH, expand=True)
-
-        log_label = ttk.Label(log_frame, text="工作状态:", font=("Microsoft YaHei UI", 9, "bold"))
-        log_label.pack(anchor=tk.W)
-
-        # 日志文本框 + 滚动条
-        text_frame = ttk.Frame(log_frame)
-        text_frame.pack(fill=tk.BOTH, expand=True, pady=(5, 0))
-
-        scrollbar = ttk.Scrollbar(text_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-        self.log_text = tk.Text(
-            text_frame,
-            wrap=tk.WORD,
-            state=tk.DISABLED,
-            yscrollcommand=scrollbar.set,
-            font=("Consolas", 9),
-            bg="#1e1e1e",
-            fg="#d4d4d4",
-            insertbackground="#d4d4d4",
-        )
-        self.log_text.pack(fill=tk.BOTH, expand=True)
-        scrollbar.config(command=self.log_text.yview)
-
-        # 底部状态栏
-        self.status_var = tk.StringVar(value="就绪")
-        status_bar = ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(5, 2))
-        status_bar.pack(fill=tk.X, side=tk.BOTTOM)
-
-        # 初始日志
-        self._append_log_direct("KunOrder 文件整理工具已启动")
-        self._append_log_direct("提示: 点击「手动递归整理」选择文件夹按日期整理")
-        self._append_log_direct("提示: 在设置中添加监控文件夹后可开启自动监控")
-
-    # ---- 日志管理 ----
-
-    def _append_log(self, message):
-        """线程安全的日志追加（可从任何线程调用）"""
-        with self._log_lock:
-            self._log_queue.append(message)
-
-    def _append_log_direct(self, message):
-        """直接追加日志（仅主线程调用）"""
-        self.log_text.config(state=tk.NORMAL)
-        self.log_text.insert(tk.END, message + "\n")
-        self.log_text.see(tk.END)
-        self.log_text.config(state=tk.DISABLED)
-
-    def _flush_log_queue(self):
-        """定时刷新日志队列到 UI"""
-        with self._log_lock:
-            messages = self._log_queue[:]
-            self._log_queue.clear()
-
-        for msg in messages:
-            self._append_log_direct(msg)
-
-        # 每 100ms 刷新一次
-        self.after(100, self._flush_log_queue)
-
-    # ---- 手动整理 ----
-
-    def _on_manual_organize(self):
-        """手动整理按钮事件"""
-        folder_path = filedialog.askdirectory(title="选择要整理的文件夹")
-        if folder_path:
-            self._start_manual_organize(folder_path)
-
-    def _start_manual_organize(self, folder_path):
-        """启动手动整理"""
-        self.manual_btn.config(state=tk.DISABLED)
-        self.status_var.set(f"正在整理: {folder_path}")
-        self._append_log(f"开始整理文件夹: {folder_path}")
-
-        organizer = ManualOrganizer(self.config_manager)
-        self._organize_thread = threading.Thread(
-            target=self._run_manual_organize,
-            args=(organizer, folder_path),
-            daemon=True,
-        )
-        self._organize_thread.start()
-
-    def _run_manual_organize(self, organizer, folder_path):
-        """在后台线程中执行手动整理"""
-        try:
-            organizer.organize(folder_path, self._append_log)
-            self.after(0, self._on_manual_finished, True)
-        except Exception as e:
-            self._append_log(f"错误: {str(e)}")
-            self.after(0, self._on_manual_finished, False)
-
-    def _on_manual_finished(self, success):
-        """手动整理完成回调（主线程）"""
-        self.manual_btn.config(state=tk.NORMAL)
-        if success:
-            self.status_var.set("手动整理完成")
-            self._append_log("手动整理完成!")
-        else:
-            self.status_var.set("手动整理失败")
-            self._append_log("手动整理失败!")
-
-    # ---- 自动监控 ----
-
-    def _on_auto_toggle(self):
-        """切换自动监控状态"""
-        if self.auto_organizer.is_running():
-            # 关闭
-            self.auto_organizer.stop()
-            self.auto_btn.config(text="👁 开启自动监控整理")
-            self.status_var.set("自动监控已关闭")
-            self.config_manager.set("auto.enabled", False)
-            self.config_manager.save()
-        else:
-            # 开启
-            watch_folders = self.config_manager.get("auto.watch_folders", [])
-            if not watch_folders:
-                messagebox.showwarning("警告", "请先在设置中添加要监控的文件夹!")
-                return
-
-            # 读取防抖间隔
-            debounce = self.config_manager.get("auto.debounce_interval", 2.0)
-            self.auto_organizer._debounce_interval = debounce
-
-            self.auto_organizer.start()
-            self.auto_btn.config(text="⏹ 关闭自动监控整理")
-            self.status_var.set("自动监控已开启")
-            self.config_manager.set("auto.enabled", True)
-            self.config_manager.save()
-
-    # ---- 系统托盘 ----
-
-    def _minimize_to_tray(self):
-        """最小化到系统托盘"""
         self.withdraw()
-        if self._tray_icon:
-            self._tray_icon.show_balloon("KunOrder", "已最小化到状态栏，双击图标恢复窗口")
+        self.settings = config
+        self.title(WINDOW_TITLE)
+        self.theme = Theme(self)
+        self.iconphoto(True, self.theme.image("logo"))
+        p = self.theme.px
+        self.geometry(f"{p(982)}x{p(668)}")
+        self.minsize(p(852), p(600))
+        self.configure(bg=BG)
+        self.events = queue.SimpleQueue()
+        self.logs = queue.Queue(maxsize=1000)
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="KunOrder-files")
+        self.monitor = AutoOrganizer(config, self.executor, self.report)
+        self.job = None
+        self.scanning = False
+        self.cancelled = threading.Event()
+        self.closing = False
+        self.flash_timer = None
+        self.tray = self._make_tray()
+        self.state_control = WindowState(self, config, self.tray, self.quit_app)
+        self._layout()
+        self.bind("<Control-o>", lambda _e: self.choose())
+        self.bind("<Control-q>", lambda _e: self.quit_app())
+        self.report("已就绪，选择文件夹即可预览整理结果。")
+        if os.name == "nt" and not (self.tray and self.tray.visible):
+            self.report("系统托盘不可用。最小化将保留任务栏按钮，关闭窗口将退出。", "error")
+        if config.warning:
+            self.report(config.warning, "error")
+        self.after(30, self._process)
+        self.after(400, self._status)
+        self.after(12000, self._heartbeat)
 
-    def _tray_show_window(self):
-        """从托盘恢复窗口（由托盘线程调用）"""
-        self.after(0, self._show_window)
+    def _make_tray(self):
+        if os.name == "nt":
+            try:
+                from src.utils.tray_icon import TrayIcon
 
-    def _show_window(self):
-        """显示主窗口"""
-        self.deiconify()
-        self.lift()
-        self.focus_force()
+                return TrayIcon(
+                    lambda command: self.events.put((command, None)), resource("resources/icon.ico")
+                )
+            except Exception:
+                log.exception("Windows tray initialization")
+        return None
 
-    # ---- 设置和关于 ----
+    def _layout(self):
+        t, p = self.theme, self.theme.px
+        sidebar = tk.Frame(self, bg=NAV, width=p(188))
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+        brand = tk.Frame(sidebar, bg=NAV)
+        brand.pack(fill="x", padx=p(18), pady=(p(28), p(38)))
+        t.label(brand, image=t.image("logo")).pack(side="left")
+        t.label(brand, "KunOrder", 20, True, WHITE).pack(side="left", padx=(p(9), 0))
+        self.nav = {}
+        for key in ("folder", "pulse", "settings"):
+            self._nav_button(sidebar, key)
+        bottom = tk.Frame(sidebar, bg=NAV)
+        bottom.pack(side="bottom", fill="x", pady=(0, p(18)))
+        self._nav_button(bottom, "info")
+        t.button(bottom, "退出应用", self.quit_app, "Nav", "power-light").pack(
+            fill="x", padx=p(13), pady=p(3)
+        )
+        tk.Frame(sidebar, bg="#294756", height=1).pack(side="bottom", fill="x", padx=p(23), pady=p(12))
+        main = tk.Frame(self, bg=BG)
+        main.pack(fill="both", expand=True, padx=p(28), pady=(p(22), p(24)))
+        header = tk.Frame(main, bg=BG)
+        header.pack(fill="x", pady=(0, p(18)))
+        self.heading = t.label(header, size=25, bold=True)
+        self.heading.pack(side="left")
+        self.notice = t.label(header, size=13, color=TEAL)
+        self.notice.pack(side="left", padx=p(12))
+        self.tray_button = t.button(
+            header,
+            "收起到托盘" if self.tray else "最小化",
+            self.state_control.minimize,
+            "Plain",
+            "tray-green",
+        )
+        self.tray_button.pack(side="right")
+        self.indicator = t.label(header, "●   监控已关闭", 13, color=MUTED)
+        self.indicator.pack(side="right", padx=(0, p(18)))
+        self.content = tk.Frame(main, bg=BG)
+        self.content.pack(fill="both", expand=True)
+        self.home = Dashboard(self)
+        self.monitor_page = MonitorPage(self)
+        self.pages = {
+            "folder": self.home,
+            "pulse": self.monitor_page,
+            "settings": PreferencesPage(self),
+            "info": AboutPage(self),
+        }
+        self.page = None
+        self.navigate("folder")
 
-    def _open_settings(self):
-        """打开设置对话框"""
-        dialog = SettingsDialog(self, self.config_manager)
-        self.wait_window(dialog)
+    def _nav_button(self, parent, key):
+        button = self.theme.button(parent, PAGES[key], lambda: self.navigate(key), "Nav", key + "-light")
+        button.pack(fill="x", padx=self.theme.px(13), pady=self.theme.px(3))
+        self.nav[key] = button
 
-        if dialog.result:
-            # 设置已更改，如果自动监控正在运行则重启
-            if self.auto_organizer.is_running():
-                # 读取新的防抖间隔
-                debounce = self.config_manager.get("auto.debounce_interval", 2.0)
-                self.auto_organizer._debounce_interval = debounce
-                self.auto_organizer.restart()
-                self._append_log("自动监控已重启以应用新设置")
+    def navigate(self, page):
+        if self.page:
+            self.pages[self.page].pack_forget()
+            self.nav[self.page].configure(style="Nav.TButton", image=self.theme.image(self.page + "-light"))
+        self.page = page
+        self.nav[page].configure(style="Current.TButton", image=self.theme.image(page + "-white"))
+        self.heading.configure(text=PAGES[page])
+        self.pages[page].pack(fill="both", expand=True)
+        self.notice.configure(text="")
+        if page == "folder":
+            self.home.sync()
 
-    # ---- 窗口关闭 ----
+    def start(self, minimized=False, manual=None, preview=None, auto=True):
+        self.state_control.start(minimized and not preview)
+        if auto and self.settings.get("auto.enabled"):
+            self.monitor.start()
+        if manual or preview:
+            self.submit(manual or preview, preview=bool(preview))
 
-    def _on_close(self):
-        """窗口关闭事件 - 最小化到托盘而非退出"""
-        self._minimize_to_tray()
+    def report(self, message, kind="info"):
+        log.log(logging.WARNING if kind == "error" else logging.INFO, "%s", message)
+        try:
+            self.logs.put_nowait((datetime.now().strftime("%H:%M:%S"), message, kind))
+        except queue.Full:
+            pass  # Keep the disk log complete without unbounded Tk backlog.
 
-    def _quit_application(self):
-        """完全退出应用（由托盘退出菜单调用）"""
-        # 停止自动监控
-        if self.auto_organizer.is_running():
-            self.auto_organizer.stop()
+    def flash(self, text):
+        self.notice.configure(text=text)
+        if self.flash_timer:
+            self.after_cancel(self.flash_timer)
+        self.flash_timer = self.after(3500, lambda: self.notice.configure(text=""))
 
-        # 移除托盘图标
-        if self._tray_icon:
-            self._tray_icon.hide()
+    def save(self, changes):
+        startup_changed = False
+        before = (self.settings.get("auto"), self.settings.get("manual"))
+        try:
+            if "general.auto_start" in changes and os.name == "nt":
+                previous = startup.read()
+                enabled = changes["general.auto_start"]
+                if bool(previous) != enabled or (enabled and previous != startup.command()):
+                    startup.write(startup.command() if enabled else None)
+                    startup_changed = True
+            self.settings.save(changes)
+        except (ValueError, OSError) as exc:
+            if startup_changed:
+                try:
+                    startup.write(previous)
+                except OSError as rollback:
+                    self.report(f"未能还原登录启动项 · {rollback}", "error")
+            messagebox.showerror("无法保存设置", str(exc), parent=self)
+            return False
+        self.home.sync()
+        after = (self.settings.get("auto"), self.settings.get("manual"))
+        if before[1] != after[1]:
+            if self.scanning:
+                self.cancel()
+            if self.home.review.plan is not None:
+                self.home.finish_review()
+                self.report("整理规则已更改，请重新选择文件夹生成预览。")
+        if before != after or ("auto.enabled" in changes and not self.monitor.is_running()):
+            self.monitor.stop()
+            if self.settings.get("auto.enabled"):
+                self.monitor.start()
+        return True
 
-        # 销毁窗口
+    def choose(self):
+        if self.job or self.closing or self.home.review.plan is not None:
+            self.navigate("folder")
+            return
+        folder = filedialog.askdirectory(title="选择要整理的文件夹", mustexist=True, parent=self)
+        if folder and not self.closing:
+            self.navigate("folder")
+            self.submit(folder, preview=True)
+
+    def confirm(self):
+        plan = self.home.review.plan
+        if plan:
+            self.home.finish_review()
+            self.submit(plan.root, plan=plan)
+
+    def submit(self, folder, *, preview=False, plan=None):
+        if self.job or self.closing:
+            return
+        self.scanning = preview
+        self.cancelled = threading.Event()
+        self.home.working("正在扫描文件夹…" if preview else "正在整理文件…")
+        self.report(f"{'扫描' if preview else '整理'} · {folder}")
+        organizer = ManualOrganizer(self.settings)
+
+        def warning(message):
+            self.report(message, "error")
+
+        def progress(count, total):
+            self.events.put(("progress", (count, total)))
+
+        if plan:
+            self.job = self.executor.submit(organizer.execute, plan, warning, self.cancelled, progress)
+        elif preview:
+            self.job = self.executor.submit(organizer.plan, folder, warning, self.cancelled)
+        else:
+            self.job = self.executor.submit(organizer.organize, folder, warning, self.cancelled, progress)
+        self.job.add_done_callback(
+            lambda future: self.events.put(("planned" if preview else "done", future))
+        )
+
+    def cancel(self):
+        self.cancelled.set()
+        self.home.cancel.state(["disabled"])
+        self.home.progress_label.configure(text="正在取消，等待当前文件处理完成…")
+
+    def _finished(self, kind, future):
+        self.job = None
+        self.scanning = False
+        self.home.working()
+        try:
+            result = future.result()
+        except Exception as exc:
+            log.exception("manual job")
+            self.report(f"操作失败 · {exc}", "error")
+            return
+        if kind == "planned":
+            if self.cancelled.is_set():
+                self.report("已取消扫描")
+            elif result.items:
+                self.home.preview(result)
+            else:
+                self.report(
+                    f"没有待整理文件  ·  跳过 {result.skipped}  ·  失败 {result.failed}",
+                    "error" if result.failed else "info",
+                )
+        else:
+            self.report(result.summary(), "error" if result.failed else "ok")
+
+    def _process(self):
+        for _ in range(100):
+            try:
+                kind, data = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "quit":
+                self.quit_app()
+                return
+            if kind == "show":
+                self.state_control.restore()
+            elif kind == "refresh":
+                self.state_control.refresh()
+            elif kind == "progress":
+                self.home.set_progress(*data)
+            else:
+                self._finished(kind, data)
+        for _ in range(40):
+            try:
+                self.home.append(*self.logs.get_nowait())
+            except queue.Empty:
+                break
+        if not self.closing:
+            self.after(75, self._process)
+
+    def _status(self):
+        count = self.monitor.active
+        status = f"监控中  ·  {count} 个目录" if count else "监控已关闭"
+        self.indicator.configure(text="●   " + status, fg=TEAL if count else MUTED)
+        self.monitor_page.update_status()
+        if not self.closing:
+            self.after(750, self._status)
+
+    def _heartbeat(self):
+        if self.tray and (self.state_control.hidden or not self.tray.visible):
+            self.state_control.refresh()
+        if not self.closing:
+            self.after(12000, self._heartbeat)
+
+    def quit_app(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.cancelled.set()
+        self.monitor.stop()
+        if self.tray:
+            self.tray.close()
+        if self.job:
+            self.job.cancel()
+        self.executor.shutdown(wait=False)
         self.destroy()

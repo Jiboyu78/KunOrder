@@ -1,6 +1,2 @@
-# KunOrder 依赖
-# 运行时依赖: 无（全部使用 Python 标准库）
-# 以下仅为开发/构建依赖
-
-# 打包工具
-pyinstaller>=6.0.0
+# Development only. The packaged program uses Python's standard library.
+pyinstaller==6.16.0

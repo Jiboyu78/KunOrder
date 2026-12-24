@@ -1,0 +1,68 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -v
+
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - run: python -m pip install -r requirements.txt
+      - name: Prepare Inno Setup and simplified Chinese messages
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            $installer = "$env:RUNNER_TEMP\inno6.exe"
+            Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe -OutFile $installer
+            if ((Get-FileHash $installer).Hash -ne '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0') {
+              throw 'Unexpected compiler checksum'
+            }
+            Start-Process $installer -ArgumentList '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS' -Wait
+          }
+          New-Item build -ItemType Directory -Force | Out-Null
+          $isl = 'build\ChineseSimplified.isl'
+          Invoke-WebRequest https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/Files/Languages/Unofficial/ChineseSimplified.isl -OutFile $isl
+          if ((Get-FileHash $isl).Hash -ne '7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278') {
+            throw 'Unexpected message file checksum'
+          }
+      - name: Build portable executable and installer
+        run: python build.py --clean --installer
+      - name: Install, exercise packaged app and uninstall
+        run: python -m tools.smoke_windows
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: KunOrder-Windows-x64
+          if-no-files-found: error
+          path: |
+            dist/KunOrder.exe
+            dist/KunOrderSetup.exe
+            dist/SHA256SUMS.txt

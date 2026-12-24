@@ -1,159 +1,282 @@
-"""
-手动递归整理模块 - 按上次修改日期模式整理
-"""
+"""Plan deterministic, direct transfers. Planning never mutates the filesystem."""
 
+import logging
 import os
 import shutil
-import datetime
-from utils.logger import get_logger
+import stat
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from threading import Event
+
+from src.core.config_manager import date_folder
+from src.utils.helpers import app_dir, data_dir
+
+log = logging.getLogger(__name__)
+
+
+def is_link(info):
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _directory(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or is_link(info):
+        raise ValueError(f"不是普通目录或包含链接 · {path}")
+    return info.st_dev, info.st_ino
+
+
+def _protected():
+    paths = {data_dir(), Path(sys.executable)}
+    # A standalone EXE can live in Downloads. Protect the EXE itself, not Downloads.
+    if not getattr(sys, "frozen", False) or (app_dir() / "unins000.exe").is_file():
+        paths.add(app_dir())
+    return paths
+
+
+def checked_root(folder):
+    if not folder:
+        raise ValueError("请选择文件夹")
+    root = Path(os.path.abspath(folder))
+    _directory(root)
+    root = root.resolve(strict=True)
+    protected = _protected() | {Path.home()}
+    if os.name == "nt":
+        protected.update(
+            Path(os.environ[k])
+            for k in (
+                "WINDIR",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "ProgramData",
+                "LOCALAPPDATA",
+                "APPDATA",
+            )
+            if k in os.environ
+        )
+    if not root.name or root in protected:
+        raise ValueError("请选择具体的工作目录，不能整理磁盘根目录、用户主目录或程序目录")
+    return root
+
+
+def _fingerprint(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@dataclass(frozen=True)
+class Transfer:
+    source: Path
+    target: Path
+    fingerprint: tuple
+
+
+@dataclass
+class Plan:
+    root: Path
+    identity: tuple
+    copy: bool
+    items: list = field(default_factory=list)
+    skipped: int = 0
+    failed: int = 0
+    renamed: int = 0
+
+
+@dataclass
+class Result:
+    completed: int = 0
+    skipped: int = 0
+    failed: int = 0
+    cancelled: bool = False
+
+    def summary(self):
+        state = "已取消" if self.cancelled else "整理结束"
+        return f"{state}  ·  已处理 {self.completed}  ·  跳过 {self.skipped}  ·  失败 {self.failed}"
+
+
+def _same_copy(source, dest, info, cancel):
+    other = dest.lstat()
+    if (
+        is_link(other)
+        or not stat.S_ISREG(other.st_mode)
+        or (other.st_size, other.st_mtime_ns) != (info.st_size, info.st_mtime_ns)
+    ):
+        return False
+    with source.open("rb") as left, dest.open("rb") as right:
+        while not cancel.is_set():
+            block = left.read(1024 * 1024)
+            if block != right.read(1024 * 1024):
+                return False
+            if not block:
+                return True
+    return False
+
+
+def _move_no_replace(src, dest):
+    if os.name == "nt":
+        # Windows rename fails if dest exists. Never use replace or shutil.move here.
+        os.rename(src, dest)
+    else:
+        os.link(src, dest, follow_symlinks=False)
+        src.unlink()
+
+
+def _transfer(item, copy):
+    src, dest = item.source, item.target
+    if not copy:
+        _move_no_replace(src, dest)
+        return
+
+    # Do not publish a partially written file, even when a copy is interrupted.
+    writer = tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".kunorder-", suffix=".tmp", delete=False)
+    temporary = Path(writer.name)
+    try:
+        with writer, src.open("rb") as reader:
+            shutil.copyfileobj(reader, writer, length=1024 * 1024)
+            writer.flush()
+            os.fsync(writer.fileno())
+        if _fingerprint(src.lstat()) != item.fingerprint:
+            raise OSError("复制过程中文件发生变化")
+        shutil.copystat(src, temporary)
+        _move_no_replace(temporary, dest)
+    finally:
+        if temporary.exists():
+            temporary.chmod(stat.S_IWRITE | stat.S_IREAD)
+            temporary.unlink()
 
 
 class ManualOrganizer:
     def __init__(self, config_manager):
-        self.config_manager = config_manager
-        self.logger = get_logger(__name__)
-        self.date_format = self.config_manager.get("manual.date_format", "%Y-%m-%d")
-        self.keep_original = self.config_manager.get("manual.keep_original", False)
-        self.exclude_extensions = self.config_manager.get("manual.exclude_extensions", [])
+        settings = config_manager.get("manual")
+        self.pattern = settings["date_format"]
+        self.copy = settings["keep_original"]
+        self.excluded = tuple(settings["exclude_extensions"])
 
-    def organize(self, root_folder, log_callback=None):
-        """
-        按上次修改日期递归整理文件夹
-        步骤：
-        1. 递归遍历所有文件，收集文件路径和上次修改日期
-        2. 将所有文件移动到受控父文件夹根目录
-        3. 删除所有空的子文件夹
-        4. 按上次修改日期创建"年-月-日"格式的文件夹
-        5. 将文件移动到对应的日期文件夹
-        """
-        if not os.path.isdir(root_folder):
-            raise ValueError(f"无效的文件夹路径: {root_folder}")
+    def accepts(self, name):
+        return not (name.startswith(".kunorder-") and name.endswith(".tmp")) and not name.lower().endswith(
+            self.excluded
+        )
 
-        if log_callback:
-            log_callback(f"开始扫描文件夹: {root_folder}")
-
-        # 步骤1: 收集所有文件
-        all_files = []
-        for dirpath, dirnames, filenames in os.walk(root_folder):
-            for filename in filenames:
-                file_path = os.path.join(dirpath, filename)
-
-                # 排除指定扩展名的文件
-                ext = os.path.splitext(filename)[1].lower()
-                if ext in self.exclude_extensions:
-                    continue
-
-                # 获取文件上次修改时间
-                mod_time = os.path.getmtime(file_path)
-                mod_date = datetime.datetime.fromtimestamp(mod_time).date()
-
-                all_files.append((file_path, mod_date))
-
-        if log_callback:
-            log_callback(f"共找到 {len(all_files)} 个文件需要整理")
-
-        if not all_files:
-            if log_callback:
-                log_callback("没有需要整理的文件")
-            return
-
-        # 步骤2: 将所有文件移动到根目录
-        if log_callback:
-            log_callback("正在将所有文件移动到根目录...")
-
-        for file_path, _ in all_files:
-            # 如果文件已经在根目录，跳过
-            if os.path.dirname(file_path) == root_folder:
+    def plan(self, root_folder, report=log.warning, cancel=None):
+        cancel = cancel or Event()
+        root = checked_root(root_folder)
+        plan = Plan(root, _directory(root), self.copy)
+        reserved = set()
+        counters = {}
+        protected = _protected()
+        pending = [root]
+        while pending and not cancel.is_set():
+            folder = pending.pop()
+            try:
+                _directory(folder)
+                with os.scandir(folder) as scan:
+                    entries = sorted(scan, key=lambda e: (e.name.casefold(), e.name))
+            except (ValueError, OSError) as exc:
+                plan.failed += 1
+                report(f"无法扫描 {folder} · {exc}")
                 continue
 
-            filename = os.path.basename(file_path)
-            target_path = os.path.join(root_folder, filename)
-
-            # 处理重名文件
-            counter = 1
-            while os.path.exists(target_path):
-                name, ext = os.path.splitext(filename)
-                target_path = os.path.join(root_folder, f"{name}({counter}){ext}")
-                counter += 1
-
-            try:
-                if self.keep_original:
-                    shutil.copy2(file_path, target_path)
-                else:
-                    shutil.move(file_path, target_path)
-            except Exception as e:
-                self.logger.error(f"移动文件失败: {file_path} -> {target_path}, 错误: {str(e)}")
-                if log_callback:
-                    log_callback(f"警告: 移动文件失败 {filename}")
-
-        # 步骤3: 删除所有空文件夹
-        if log_callback:
-            log_callback("正在删除空文件夹...")
-
-        # 从最深的文件夹开始删除
-        for dirpath, dirnames, filenames in os.walk(root_folder, topdown=False):
-            # 跳过根目录
-            if dirpath == root_folder:
-                continue
-
-            try:
-                if not os.listdir(dirpath):
-                    os.rmdir(dirpath)
-            except Exception as e:
-                self.logger.warning(f"删除文件夹失败: {dirpath}, 错误: {str(e)}")
-                if log_callback:
-                    log_callback(f"警告: 删除文件夹失败 {dirpath}")
-
-        # 步骤4: 按日期创建文件夹并移动文件
-        if log_callback:
-            log_callback("正在按日期整理文件...")
-
-        # 重新获取根目录下的所有文件
-        root_files = []
-        for filename in os.listdir(root_folder):
-            file_path = os.path.join(root_folder, filename)
-            if os.path.isfile(file_path):
-                # 排除指定扩展名的文件
-                ext = os.path.splitext(filename)[1].lower()
-                if ext in self.exclude_extensions:
-                    continue
-
-                # 获取文件上次修改时间
-                mod_time = os.path.getmtime(file_path)
-                mod_date = datetime.datetime.fromtimestamp(mod_time).date()
-
-                root_files.append((file_path, mod_date))
-
-        # 按日期分组
-        date_groups = {}
-        for file_path, mod_date in root_files:
-            date_str = mod_date.strftime(self.date_format)
-            if date_str not in date_groups:
-                date_groups[date_str] = []
-            date_groups[date_str].append(file_path)
-
-        # 创建日期文件夹并移动文件
-        for date_str, files in date_groups.items():
-            date_folder = os.path.join(root_folder, date_str)
-            os.makedirs(date_folder, exist_ok=True)
-
-            for file_path in files:
-                filename = os.path.basename(file_path)
-                target_path = os.path.join(date_folder, filename)
-
-                # 处理重名文件
-                counter = 1
-                while os.path.exists(target_path):
-                    name, ext = os.path.splitext(filename)
-                    target_path = os.path.join(date_folder, f"{name}({counter}){ext}")
-                    counter += 1
-
+            children = []
+            for entry in entries:
+                if cancel.is_set():
+                    break
+                src = Path(entry.path)
                 try:
-                    shutil.move(file_path, target_path)
-                except Exception as e:
-                    self.logger.error(f"移动文件到日期文件夹失败: {file_path}, 错误: {str(e)}")
-                    if log_callback:
-                        log_callback(f"警告: 移动文件 {filename} 到日期文件夹失败")
+                    # Windows DirEntry.stat may return zero for both device and inode.
+                    # Use the same uncached identity source as the execution check.
+                    info = src.lstat()
+                    if is_link(info) or src in protected:
+                        plan.skipped += 1
+                    elif stat.S_ISDIR(info.st_mode):
+                        children.append(src)
+                    elif not stat.S_ISREG(info.st_mode) or not self.accepts(src.name):
+                        plan.skipped += 1
+                    else:
+                        day = date_folder(self.pattern, datetime.fromtimestamp(info.st_mtime))
+                        dest_dir = root / day
+                        if folder == dest_dir:
+                            plan.skipped += 1
+                            continue
+                        if os.path.lexists(dest_dir):
+                            _directory(dest_dir)
+                        first = dest_dir / src.name
+                        target = first
+                        n = counters.get(first, 0)
+                        while not cancel.is_set():
+                            if n:
+                                target = dest_dir / f"{src.stem}({n}){src.suffix}"
+                            n += 1
+                            if target in reserved:
+                                continue
+                            if not os.path.lexists(target):
+                                plan.items.append(Transfer(src, target, _fingerprint(info)))
+                                plan.renamed += target != first
+                                break
+                            if self.copy and _same_copy(src, target, info, cancel):
+                                plan.skipped += 1
+                                break
+                        reserved.add(target)
+                        counters[first] = n
+                except (OSError, ValueError, OverflowError) as exc:
+                    plan.failed += 1
+                    report(f"无法规划 {src} · {exc}")
+            pending.extend(reversed(children))
+        return plan
 
-        if log_callback:
-            log_callback(f"整理完成! 共创建了 {len(date_groups)} 个日期文件夹")
+    @staticmethod
+    def execute(plan, report=log.warning, cancel=None, progress=None):
+        cancel = cancel or Event()
+        result = Result(skipped=plan.skipped, failed=plan.failed)
+        cleanup = set()
+        for index, item in enumerate(plan.items, 1):
+            if cancel.is_set():
+                break
+            try:
+                if _directory(plan.root) != plan.identity:
+                    raise ValueError("原目录已被替换")
+                # Do not follow a substituted junction in either path.
+                if plan.root not in item.source.parents or item.target.parent.parent != plan.root:
+                    raise ValueError("文件不在所选的整理目录中")
+                parent = item.source.parent
+                while parent != plan.root:
+                    _directory(parent)
+                    parent = parent.parent
+                info = item.source.lstat()
+                if (
+                    is_link(info)
+                    or not stat.S_ISREG(info.st_mode)
+                    or _fingerprint(info) != item.fingerprint
+                ):
+                    raise ValueError("文件已变化，请重新扫描")
+                item.target.parent.mkdir(exist_ok=True)
+                _directory(item.target.parent)
+                _transfer(item, plan.copy)
+                result.completed += 1
+                if not plan.copy:
+                    parent = item.source.parent
+                    while parent != plan.root:
+                        cleanup.add(parent)
+                        parent = parent.parent
+            except (OSError, ValueError) as exc:
+                result.failed += 1
+                report(f"处理失败 {item.source} → {item.target} · {exc}")
+            if progress and (index % 50 == 0 or index == len(plan.items)):
+                progress(index, len(plan.items))
+        # Only prune directories emptied by this operation. Never recurse on deletion.
+        for folder in sorted(cleanup, key=lambda p: len(p.parts), reverse=True):
+            if cancel.is_set():
+                break
+            try:
+                _directory(folder)
+                folder.rmdir()
+            except (OSError, ValueError):
+                pass  # May still contain excluded files or a new download.
+        result.cancelled = cancel.is_set()
+        return result
+
+    def organize(self, root_folder, report=log.warning, cancel=None, progress=None):
+        plan = self.plan(root_folder, report, cancel)
+        return self.execute(plan, report, cancel, progress)

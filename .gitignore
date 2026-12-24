@@ -33,3 +33,9 @@ logs/
 
 # 构建输出
 out/
+# Local state from 1.0 and developer checks
+config/config.json
+src/config/
+.ruff_cache/
+.pytest_cache/
+.coverage

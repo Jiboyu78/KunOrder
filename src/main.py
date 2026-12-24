@@ -1,51 +1,57 @@
-"""
-KunOrder - Windows 文件整理工具
-主入口文件
-"""
+"""Windows GUI entry point. Also supports running python src/main.py from source."""
 
-import sys
-import os
 import argparse
+import logging
+import os
+import sys
+from pathlib import Path
 
-# 添加 src 目录到 Python 路径，确保 PyInstaller 打包后也能正确导入
-_base = os.path.dirname(os.path.abspath(__file__))
-if _base not in sys.path:
-    sys.path.insert(0, _base)
+if not __package__ and not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gui.main_window import MainWindow
-from core.config_manager import ConfigManager
-from utils.logger import setup_logger
-from utils.helpers import get_config_path
+from src import VERSION
+from src.core.config_manager import ConfigManager
+from src.gui.main_window import MainWindow
+from src.utils.helpers import config_path, legacy_paths
+from src.utils.logger import setup_logger
 
 
 def main():
-    # 解析命令行参数
-    parser = argparse.ArgumentParser(description="KunOrder - Windows文件整理工具")
-    parser.add_argument("--manual", help="手动整理指定文件夹", type=str)
-    parser.add_argument("--minimized", help="启动时最小化到状态栏", action="store_true")
+    parser = argparse.ArgumentParser(description="KunOrder 文件整理工具")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--manual", metavar="目录", help="立即整理指定文件夹")
+    mode.add_argument("--preview", metavar="目录", help="预览并确认后整理")
+    parser.add_argument("--minimized", action="store_true", help="启动时最小化")
+    parser.add_argument("--version", action="version", version=f"KunOrder {VERSION}")
     args = parser.parse_args()
 
-    # 设置日志
-    setup_logger()
+    existing = False
+    warning = setup_logger()
+    if os.name == "nt":
+        import ctypes
 
-    # 初始化配置管理器
-    config_path = get_config_path()
-    config_manager = ConfigManager(config_path)
+        ctypes.windll.user32.SetProcessDPIAware()
+        try:
+            from src.utils.tray_icon import show_existing
 
-    # 创建主窗口
-    window = MainWindow(config_manager)
+            existing = show_existing()
+        except Exception:
+            logging.exception("Unable to check running instance")
+        if existing and not (args.manual or args.preview):
+            return
 
-    # 处理命令行参数
-    if args.minimized or config_manager.get("general.start_minimized", False):
-        window.withdraw()
-    else:
-        window.deiconify()
-
-    if args.manual:
-        window._start_manual_organize(args.manual)
-
-    # 运行主循环
-    window.mainloop()
+    config = ConfigManager(config_path(), legacy_paths())
+    logging.getLogger().setLevel(config.get("general.log_level"))
+    app = MainWindow(config)
+    if warning:
+        app.report(warning, "error")
+    app.start(
+        args.minimized or config.get("general.start_minimized"),
+        args.manual,
+        args.preview,
+        auto=not existing,
+    )
+    app.mainloop()
 
 
 if __name__ == "__main__":

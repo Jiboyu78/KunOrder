@@ -1,110 +1,86 @@
-# KunOrder - Windows 文件整理工具
+# KunOrder 1.1
 
-一款轻量高效的 Windows 文件整理工具，零运行时外部依赖，打包后开箱即用。
+KunOrder 按文件的**上次修改日期**整理 Windows 文件夹。选择目录后可以逐项核对去向，再决定移动或复制。经常接收文件的目录也可以开启自动监控。
 
-## ✨ 功能特性
+[下载安装版](https://github.com/Jiboyu78/KunOrder/releases/download/v1.1/KunOrderSetup.exe) · [下载单文件版](https://github.com/Jiboyu78/KunOrder/releases/download/v1.1/KunOrder.exe) · [发布说明与校验值](https://github.com/Jiboyu78/KunOrder/releases/tag/v1.1)
 
-### 模式一：手动递归整理（日期模式）
-- 选择一个文件夹，递归扫描其中所有文件
-- 将所有文件提升到受控父文件夹根目录，删除空的子文件夹
-- 按文件的**上次修改日期**，将修改于同一天的文件归入 `年-月-日` 格式的子文件夹
-- 支持排除指定扩展名的文件
+![KunOrder 主界面，包含日期归档、整理规则与活动记录](docs/dashboard.png)
 
-### 模式二：自动监控整理（日期模式）
-- 在设置中指定要监控的文件夹
-- 开启监控后，自动检测文件夹一级目录下的新文件
-- 新文件到达时，自动对整个文件夹执行与手动整理相同的日期模式整理
-- 支持防抖机制，避免短时间内频繁触发
+## 选择下载版本
 
-### 通用功能
-- 系统托盘：最小化到状态栏，双击图标恢复窗口
-- 开机自启：可选开机自动启动并最小化到状态栏
-- 工作状态日志：实时显示软件工作状态
+两个版本均面向 Windows 10 / 11 x64，无需另装 Python。安装版仅为当前用户安装，可以选装文件夹右键菜单、桌面快捷方式和登录启动项。单文件版直接运行即可。两个版本共用当前用户的配置。
 
-## 🏗️ 技术架构
+安装包和程序均未进行代码签名。可在 PowerShell 中执行 `Get-FileHash .\KunOrder.exe -Algorithm SHA256`，与 Release 的 `SHA256SUMS.txt` 核对。下载安装版时将文件名替换为 `KunOrderSetup.exe`。
 
-| 功能 | 技术方案 | 外部依赖 |
-|------|---------|---------|
-| GUI 框架 | tkinter (Python 内置) | ❌ 无 |
-| 目录监控 | ctypes + ReadDirectoryChangesW | ❌ 无 |
-| 系统托盘 | ctypes + Shell_NotifyIcon | ❌ 无 |
-| 配置管理 | json (Python 内置) | ❌ 无 |
-| 日志系统 | logging (Python 内置) | ❌ 无 |
-| 文件操作 | os / shutil (Python 内置) | ❌ 无 |
+## 第一次整理
 
-**运行时外部依赖：0** — 全部使用 Python 标准库和 Windows 内置 API
+1. 打开「偏好设置」。默认移动文件。如需保留原件，请先勾选「保留原文件」并保存。
+2. 在「文件整理」中点击「选择文件夹」，或按 `Ctrl+O`。扫描会遍历子目录，预览阶段不写入文件。
+3. 核对原位置、目标位置和重名数量。确认后才开始处理。重名项会自动追加 `(1)`、`(2)` 等编号。
+4. 在活动记录中查看成功、跳过和失败数量。取消会在当前文件处理完后停止，**不会撤销已经完成的操作**。
 
-## 📦 打包后体积
+例如，下面两份文件都在 2026 年 6 月 22 日修改。
 
-| 项目 | 大小 |
-|------|------|
-| 单文件 exe | ~12-18 MB |
-| Inno Setup 安装包 | ~8-12 MB |
+| 整理前 | 默认移动后的路径 |
+| --- | --- |
+| `合同/报价.pdf` | `2026-06-22/报价.pdf` |
+| `报价单/报价.pdf` | `2026-06-22/报价(1).pdf` |
 
-## 📁 项目结构
+- 使用本机时区。目录格式可设为 `%Y-%m-%d`、`%Y年%m月`、`%Y-%m` 等单层目录名。
+- 已归位的文件不会反复移动。复制模式会核对同名候选文件的修改时间、大小和内容，避免重复生成相同副本。
+- 默认跳过 `.tmp`、`.log`、`.ini`、`.dll`、`.crdownload`、`.part` 和 `.download`。后缀忽略大小写，也可以添加 `.tar.gz` 等复合后缀。
+- 跳过符号链接、目录联接等重解析点。只尝试清理由本次移动腾空的子目录。执行前若发现源文件已变或目标已被占用，会报告失败并保留原件。
+- 建议先以小目录试用。请勿选择系统目录、软件安装目录、同步中的工程目录或需要保持原层级的资料库。
 
-```
-KunOrder/
-├── build.py                      # 构建脚本
-├── requirements.txt              # 开发依赖（仅 pyinstaller）
-├── config/
-│   └── default_config.json       # 默认配置
-├── src/
-│   ├── main.py                   # 程序入口
-│   ├── core/
-│   │   ├── config_manager.py     # 配置管理
-│   │   ├── manual_organizer.py   # 手动递归整理（日期模式）
-│   │   └── auto_organizer.py     # 自动监控整理（日期模式）
-│   ├── gui/
-│   │   ├── main_window.py        # 主窗口
-│   │   ├── settings_dialog.py    # 设置对话框
-│   │   └── about_dialog.py       # 关于对话框
-│   └── utils/
-│       ├── helpers.py            # 工具函数
-│       ├── logger.py             # 日志模块
-│       ├── tray_icon.py          # 系统托盘（ctypes Win32 API）
-│       └── win32_monitor.py      # 目录监控（ctypes Win32 API）
-├── installer/
-│   └── setup.iss                 # Inno Setup 安装脚本
-└── resources/
-    └── icon.ico                  # 应用图标
-```
+## 自动监控
 
-## 🔧 开发
+在「自动监控」页添加文件夹，设置等待秒数，点击「开始监控」。调整已有监控后点击「保存更改」。首次启用时，已有文件只用来建立基线。
 
-### 环境要求
-- Python 3.8+
-- Windows 10/11
+**自动整理不弹出预览。** 一级目录出现新文件或改名后的新文件时，程序等待文件大小和修改时间稳定，再按相同规则递归整理这个目录里的所有文件。仅在子目录新增文件不会触发任务。默认等待 2 秒，较大的下载任务建议延长等待时间，并排除下载工具使用的临时后缀。
 
-### 运行
-```bash
-cd src
-python main.py
+停止监控会取消等待中的任务。在同一窗口中，手动与自动整理共用一个执行队列。启动时无法访问的目录会记入活动记录，恢复连接后可重新开启监控。
+
+## 最小化、恢复与退出
+
+| 操作 | 默认行为 |
+| --- | --- |
+| 标题栏最小化 | 保留任务栏按钮，可在偏好设置中改为收起到托盘 |
+| 关闭窗口 | 托盘可用时继续后台运行，可改为退出 |
+| 收起到托盘 | 隐藏主窗口，保留监控 |
+| 点击托盘图标或再次普通启动 | 恢复窗口 |
+| 托盘右键、侧栏「退出应用」或 `Ctrl+Q` | 完全退出 |
+
+如果系统无法创建托盘图标，最小化会回到任务栏，关闭窗口会退出。图中展示了没有托盘时的界面。资源管理器重启后会尝试重新注册图标，无法恢复图标时会重新显示已隐藏的窗口。
+
+## 配置与日志
+
+配置保存在 `%LOCALAPPDATA%\KunOrder\config.json`，轮转日志保存在同目录的 `logs` 中。「关于」页可以直接打开数据目录。卸载保留这两项。旧版若在程序旁留有 `config\config.json`，首次启动且尚无新版配置时会尝试导入。损坏的用户配置会备份为 `.bak`。
+
+## 命令行
+
+| 参数 | 功能 |
+| --- | --- |
+| `--preview "D:\收件箱"` | 打开整理预览，确认后执行。文件夹右键菜单使用此模式 |
+| `--manual "D:\收件箱"` | **直接执行**整理，保留旧版命令行行为 |
+| `--minimized` | 启动时收起到托盘，失败时最小化到任务栏 |
+
+## 开发与验证
+
+建议使用带 Tk 的 Python 3.12。运行时仅使用标准库及 Windows 系统 API。
+
+```powershell
+python -m src.main
+python -m unittest discover -s tests -v
+python -m pip install -r requirements.txt
+python build.py --clean --installer
 ```
 
-### 构建 exe
-```bash
-pip install pyinstaller
-python build.py
-```
+- 仍支持 `python src/main.py`。只生成单文件程序可运行 `python build.py`，`--debug` 会保留控制台。
+- Windows 构建输出为 `dist/KunOrder.exe` 和 `dist/KunOrderSetup.exe`。安装包需要 Inno Setup 6.5 或更高版本，找不到简体中文语言文件时本地构建使用默认语言。CI 会校验并使用指定版本的简体中文文件。
+- [Windows 工作流](.github/workflows/windows.yml) 运行测试、构建 x64 版本，并在临时环境里执行安装、中文路径整理、注册项和卸载检查。
+- `src/core` 管理整理计划、执行、监控和配置。`src/gui` 包含页面、窗口行为与主线程调度。`src/utils` 封装系统托盘、目录通知、登录启动和日志。
+- 界面图标已随仓库提供。修改 `art` 下的 SVG 后可使用额外安装的 CairoSVG、Pillow 和 Cairo 运行 `python tools/render_icons.py`，日常构建不需要这些依赖。
 
-构建选项：
-- `python build.py` — 发行版构建
-- `python build.py --debug` — 调试版（显示控制台）
-- `python build.py --clean` — 清理后重新构建
+## 许可
 
-### 制作安装包
-1. 先执行 `python build.py` 生成 `dist/KunOrder.exe`
-2. 使用 [Inno Setup](https://jrsoftware.org/isinfo.php) 编译 `installer/setup.iss`
-3. 生成的安装包位于 `dist/KunOrderSetup.exe`
-
-## 📝 命令行参数
-
-| 参数 | 说明 |
-|------|------|
-| `--manual <路径>` | 启动时立即整理指定文件夹 |
-| `--minimized` | 启动时最小化到状态栏 |
-
-## 📄 许可证
-
-MIT License
+本项目使用 AI 辅助开发，采用 [MIT 许可证](LICENSE)。

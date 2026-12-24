@@ -2,15 +2,17 @@
   "manual": {
     "date_format": "%Y-%m-%d",
     "keep_original": false,
-    "exclude_extensions": [".tmp", ".log", ".ini", ".dll"]
+    "exclude_extensions": [".tmp", ".log", ".ini", ".dll", ".crdownload", ".part", ".download"]
   },
   "auto": {
-    "enabled": true,
+    "enabled": false,
     "watch_folders": [],
     "debounce_interval": 2.0
   },
   "general": {
     "start_minimized": false,
+    "minimize_to_tray": false,
+    "close_to_tray": true,
     "log_level": "INFO",
     "auto_start": false
   }

@@ -1,30 +1,28 @@
-"""
-日志模块
-"""
-
 import logging
-import os
-from datetime import datetime
-from utils.helpers import get_app_dir
+import sys
+from logging.handlers import RotatingFileHandler
+
+from src.utils.helpers import data_dir
 
 
-def setup_logger(level=logging.INFO):
-    """设置全局日志配置"""
-    log_dir = os.path.join(get_app_dir(), "logs")
-    os.makedirs(log_dir, exist_ok=True)
-
-    log_file = os.path.join(log_dir, f"kunorder_{datetime.now().strftime('%Y%m%d')}.log")
-
+def setup_logger():
+    handlers = []
+    if sys.stderr:
+        handlers.append(logging.StreamHandler())
+    error = None
+    try:
+        directory = data_dir() / "logs"
+        directory.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            RotatingFileHandler(
+                directory / "kunorder.log", maxBytes=2_000_000, backupCount=4, encoding="utf-8"
+            )
+        )
+    except OSError as exc:
+        error = f"无法写入日志文件 · {exc}"
     logging.basicConfig(
-        level=level,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=[
-            logging.FileHandler(log_file, encoding='utf-8'),
-            logging.StreamHandler()
-        ]
+        level=logging.INFO,
+        handlers=handlers or [logging.NullHandler()],
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-
-
-def get_logger(name):
-    """获取指定名称的日志记录器"""
-    return logging.getLogger(name)
+    return error

@@ -1,126 +1,153 @@
-"""
-自动监控整理模块 - 按日期模式整理
-使用 ctypes Win32 目录监控，零外部依赖
-"""
+"""Detect stable new top-level files. All transfers share the manual job executor."""
 
+import logging
 import os
-import time
+import stat
 import threading
-from utils.logger import get_logger
-from utils.win32_monitor import DirectoryMonitor
+import time
+from contextlib import ExitStack
+
+from src.core.manual_organizer import ManualOrganizer, checked_root, is_link
+from src.utils.win32_monitor import DirectorySignal
+
+log = logging.getLogger(__name__)
+
+
+class Watch:
+    """All state for one folder belongs to the monitor thread."""
+
+    def __init__(self, folder, organizer, interval):
+        self.root = checked_root(folder)
+        self.organizer = organizer
+        self.interval = interval
+        self.signal = DirectorySignal(self.root)
+        self.pending = set()
+        self.due = None
+        self.job = None
+        self.last_scan = time.monotonic()
+        try:
+            self.files = self._snapshot()
+        except BaseException:
+            self.signal.close()
+            raise
+
+    def _snapshot(self):
+        snapshot = {}
+        with os.scandir(self.root) as entries:
+            for entry in entries:
+                if not self.organizer.accepts(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and not is_link(info):
+                    snapshot[entry.name] = (info.st_size, info.st_mtime_ns)
+        return snapshot
+
+    def ready(self, now):
+        # A full periodic check also catches missed events on remote drives.
+        timeout = 30 if self.signal.handle else 0.5
+        if not (
+            self.signal.changed()
+            or now - self.last_scan >= timeout
+            or (self.due is not None and now >= self.due)
+        ):
+            return False
+        current = self._snapshot()
+        self.last_scan = now
+        self.pending.intersection_update(current)
+        self.pending.update(current.keys() - self.files.keys())
+        if not self.pending:
+            self.due = None
+        elif any(current[name] != self.files.get(name) for name in self.pending):
+            self.due = now + self.interval
+        self.files = current
+        if self.due is None or now < self.due or (self.job and not self.job.done()):
+            return False
+        self.pending.clear()
+        self.due = None
+        return True
 
 
 class AutoOrganizer:
-    """自动监控整理器，监控指定文件夹，新文件到达时按日期整理"""
-
-    def __init__(self, config_manager):
-        self.config_manager = config_manager
-        self.logger = get_logger(__name__)
-        self.running = False
-        self.monitor = None
-        self._log_callback = None
-        self._debounce_timers = {}  # 防抖定时器：folder_path -> timer
-        self._debounce_interval = 2.0  # 防抖间隔（秒）
-
-    def set_log_callback(self, callback):
-        """设置日志回调函数"""
-        self._log_callback = callback
-
-    def _log(self, message):
-        """输出日志"""
-        self.logger.info(message)
-        if self._log_callback:
-            self._log_callback(message)
+    def __init__(self, config, executor, report):
+        self.config = config
+        self.executor = executor
+        self.report = report
+        self._stop = threading.Event()
+        self._thread = None
+        self.active = 0
 
     def start(self):
-        """启动自动监控"""
-        if self.running:
+        folders = self.config.get("auto.watch_folders")
+        if not folders or self.is_running():
             return
-
-        watch_folders = self.config_manager.get("auto.watch_folders", [])
-        if not watch_folders:
-            self._log("没有设置监控文件夹")
-            return
-
-        self.monitor = DirectoryMonitor()
-        for folder in watch_folders:
-            if os.path.isdir(folder):
-                self.monitor.add_watch(folder)
-                self._log(f"已添加监控: {folder}")
-            else:
-                self._log(f"警告: 文件夹不存在 {folder}")
-
-        self.monitor.start(self._on_file_created)
-        self.running = True
-        self._log("自动监控已开启（日期模式）")
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._monitor,
+            args=(
+                self._stop,
+                folders,
+                ManualOrganizer(self.config),
+                self.config.get("auto.debounce_interval"),
+            ),
+            name="KunOrder-monitor",
+            daemon=True,
+        )
+        self._thread.start()
 
     def stop(self):
-        """停止自动监控"""
-        if not self.running:
-            return
-
-        self.running = False
-        if self.monitor:
-            self.monitor.stop()
-            self.monitor = None
-
-        # 取消所有防抖定时器
-        for timer in self._debounce_timers.values():
-            timer.cancel()
-        self._debounce_timers.clear()
-
-        self._log("自动监控已停止")
-
-    def restart(self):
-        """重启自动监控以应用新设置"""
-        if self.running:
-            self.stop()
-        self.start()
+        # A slow network path must never freeze the window. The old generation owns
+        # its handles and its cancellation token, even if start() follows immediately.
+        self._stop.set()
+        self.active = 0
 
     def is_running(self):
-        """返回监控是否正在运行"""
-        return self.running
+        return bool(self._thread and self._thread.is_alive() and not self._stop.is_set())
 
-    def _on_file_created(self, file_path):
-        """当检测到新文件时调用"""
-        # 确保是文件而不是文件夹
-        if not os.path.isfile(file_path):
-            return
-
-        # 获取文件所在文件夹
-        folder_path = os.path.dirname(file_path)
-
-        # 防抖：如果在防抖间隔内已有待处理的整理请求，则取消上一个
-        if folder_path in self._debounce_timers:
-            self._debounce_timers[folder_path].cancel()
-
-        # 等待防抖间隔后再执行整理
-        timer = threading.Timer(self._debounce_interval, self._trigger_organize, args=(folder_path,))
-        timer.daemon = True
-        self._debounce_timers[folder_path] = timer
-        timer.start()
-
-    def _trigger_organize(self, folder_path):
-        """触发对指定文件夹的日期整理"""
-        if not self.running:
-            return
-
-        # 从防抖定时器中移除
-        self._debounce_timers.pop(folder_path, None)
-
-        self._log(f"检测到新文件，开始整理: {folder_path}")
-
-        # 导入 ManualOrganizer 复用整理逻辑
-        import sys
-        import os
-        _base = os.path.dirname(os.path.abspath(__file__))
-        if _base not in sys.path:
-            sys.path.insert(0, _base)
-        from core.manual_organizer import ManualOrganizer
-
-        organizer = ManualOrganizer(self.config_manager)
+    def _monitor(self, stop, folders, organizer, interval):
+        watches = []
         try:
-            organizer.organize(folder_path, self._log_callback)
-        except Exception as e:
-            self.logger.error(f"自动整理失败: {folder_path}, 错误: {str(e)}")
-            self._log(f"错误: 自动整理失败 - {str(e)}")
+            with ExitStack() as stack:
+                for folder in folders:
+                    if stop.is_set():
+                        return
+                    try:
+                        watch = Watch(folder, organizer, interval)
+                        stack.callback(watch.signal.close)
+                        watches.append(watch)
+                    except (OSError, ValueError) as exc:
+                        self.report(f"无法监控 {folder} · {exc}", "error")
+                if watches and not stop.is_set():
+                    self.report(f"开始监控 {len(watches)} 个文件夹，等待时间 {interval:g} 秒", "auto")
+                while watches and not stop.is_set():
+                    if self._stop is stop:
+                        self.active = len(watches)
+                    for watch in list(watches):
+                        try:
+                            if watch.ready(time.monotonic()) and not stop.is_set():
+                                watch.job = self.executor.submit(self._organize, watch, stop)
+                        except (OSError, ValueError) as exc:
+                            self.report(f"已停止监控 {watch.root} · {exc}", "error")
+                            watch.signal.close()
+                            watches.remove(watch)
+                    stop.wait(min(0.25, interval))
+        except Exception as exc:
+            if not stop.is_set():
+                log.exception("monitor")
+                self.report(f"监控中断 · {exc}", "error")
+        finally:
+            if self._stop is stop:
+                self.active = 0
+
+    def _organize(self, watch, stop):
+        if stop.is_set():
+            return
+        self.report(f"检测到新文件 · {watch.root}", "auto")
+        try:
+            result = watch.organizer.organize(watch.root, lambda m: self.report(m, "error"), stop)
+            self.report(result.summary(), "error" if result.failed else "auto")
+        except Exception as exc:
+            log.exception("auto organize")
+            self.report(f"自动整理失败 · {exc}", "error")
