@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -115,6 +116,43 @@ def _same_copy(source, dest, info, cancel):
     return False
 
 
+def _matching_copy(source, first, info, reserved, numbered, cancel):
+    if first not in reserved and os.path.lexists(first) and _same_copy(source, first, info, cancel):
+        return first
+
+    # Allocation stops at the first free number, but a previous copy may be
+    # beyond that gap. Index numbered names once per date directory and plan.
+    folder = first.parent
+    if folder not in numbered:
+        by_name = {}
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if cancel.is_set():
+                    return None
+                path = Path(entry.path)
+                match = re.fullmatch(r"(.+)\(([1-9][0-9]*)\)", path.stem)
+                if match:
+                    original = folder / (match[1] + path.suffix)
+                    by_name.setdefault(original, []).append((int(match[2]), path))
+        for candidates in by_name.values():
+            candidates.sort(reverse=True)
+        numbered[folder] = by_name
+
+    # Try low numbers first. Drop consumed names from the tail in the common
+    # case where the source order is unchanged between runs.
+    candidates = numbered[folder].get(first, [])
+    for index in range(len(candidates) - 1, -1, -1):
+        if cancel.is_set():
+            break
+        _, target = candidates[index]
+        if target in reserved:
+            candidates.pop(index)
+        elif _same_copy(source, target, info, cancel):
+            candidates.pop(index)
+            return target
+    return None
+
+
 def _move_no_replace(src, dest):
     if os.name == "nt":
         # Windows rename fails if dest exists. Never use replace or shutil.move here.
@@ -166,6 +204,7 @@ class ManualOrganizer:
         plan = Plan(root, _directory(root), self.copy)
         reserved = set()
         counters = {}
+        numbered = {}
         protected = _protected()
         pending = [root]
         while pending and not cancel.is_set():
@@ -200,9 +239,15 @@ class ManualOrganizer:
                         if folder == dest_dir:
                             plan.skipped += 1
                             continue
+                        first = dest_dir / src.name
                         if os.path.lexists(dest_dir):
                             _directory(dest_dir)
-                        first = dest_dir / src.name
+                            if self.copy:
+                                match = _matching_copy(src, first, info, reserved, numbered, cancel)
+                                if match is not None:
+                                    reserved.add(match)
+                                    plan.skipped += 1
+                                    continue
                         target = first
                         n = counters.get(first, 0)
                         while not cancel.is_set():
@@ -214,9 +259,6 @@ class ManualOrganizer:
                             if not os.path.lexists(target):
                                 plan.items.append(Transfer(src, target, _fingerprint(info)))
                                 plan.renamed += target != first
-                                break
-                            if self.copy and _same_copy(src, target, info, cancel):
-                                plan.skipped += 1
                                 break
                         reserved.add(target)
                         counters[first] = n
