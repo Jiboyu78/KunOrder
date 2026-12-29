@@ -72,6 +72,47 @@ class OrganizerTest(unittest.TestCase):
         self.assertEqual(existing.read_text(), "old")
         self.assertEqual(existing.with_name("data(1)").read_text(), "new")
 
+    def test_new_earlier_source_does_not_duplicate_the_later_one(self):
+        self.copy_mode()
+        self.file("b/收据.txt", "beta")
+        self.assertEqual(self.engine.organize(self.root).completed, 1)
+        earlier = self.file("a/收据.txt", "same")  # Same length and timestamp, different contents.
+        plan = self.engine.plan(self.root)
+        self.assertEqual([(t.source, t.target.name) for t in plan.items], [(earlier, "收据(1).txt")])
+        self.assertEqual(plan.renamed, 1)
+        self.assertEqual(self.engine.execute(plan).completed, 1)
+        self.assertEqual(self.engine.organize(self.root).completed, 0)
+
+    def test_copy_matches_across_numbering_gaps_and_still_allocates_the_first_gap(self):
+        self.copy_mode()
+        self.file(f"{DAY}/图.final.png", "base")
+        self.file(f"{DAY}/图.final(3).png", "copy")
+        self.file("a/图.final.png", "copy")
+        other = self.file("b/图.final.png", "more")
+        plan = self.engine.plan(self.root)
+        self.assertEqual([(t.source, t.target.name) for t in plan.items], [(other, "图.final(1).png")])
+        self.assertEqual(self.engine.execute(plan).completed, 1)
+        self.assertEqual(self.engine.organize(self.root).completed, 0)
+
+    def test_a_numbered_copy_only_accounts_for_one_original(self):
+        self.copy_mode()
+        self.file(f"{DAY}/data(12)")
+        self.file("a/data")
+        self.file("b/data")
+        plan = self.engine.plan(self.root)
+        self.assertEqual([t.target.name for t in plan.items], ["data"])
+        self.assertEqual(plan.renamed, 0)
+        self.assertEqual(self.engine.execute(plan).completed, 1)
+        self.assertEqual(self.engine.organize(self.root).completed, 0)
+
+    def test_non_generated_numbers_are_not_copy_candidates(self):
+        self.copy_mode()
+        self.file(f"{DAY}/notes(01).txt")
+        self.file(f"{DAY}/notes(0).txt")
+        self.file("notes.txt")
+        self.assertEqual(self.engine.organize(self.root).completed, 1)
+        self.assertTrue((self.root / DAY / "notes.txt").exists())
+
     def test_exclusions_and_safe_cleanup(self):
         skipped = self.file("x/archive.TAR.GZ")
         empty = self.root / "unrelated"
